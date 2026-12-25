@@ -78,7 +78,7 @@ class ChronoSwarmApp {
         this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
         this.renderer.setSize(window.innerWidth, window.innerHeight);
         this.renderer.setPixelRatio(1);
-        this.renderer.setClearColor(0x0e0c14);
+        this.renderer.setClearColor(0x04020c);
         this.container.appendChild(this.renderer.domElement);
         
         // Orbit Controls for standard navigation
@@ -90,16 +90,16 @@ class ChronoSwarmApp {
     }
 
     setupLights() {
-        // Ambient base glow
-        const ambientLight = new THREE.AmbientLight(0x111222);
+        // Ambient base glow — deep space atmosphere
+        const ambientLight = new THREE.AmbientLight(0x080520);
         this.scene.add(ambientLight);
         
-        // Two rotating colorful pointlights to give beautiful background colors
-        this.pointLight1 = new THREE.PointLight(0x00c3ff, 1.2, 50);
+        // Aurora-cyan and lumina-violet rotating point lights
+        this.pointLight1 = new THREE.PointLight(0x22d3ee, 1.4, 55);
         this.pointLight1.position.set(10, 10, 10);
         this.scene.add(this.pointLight1);
 
-        this.pointLight2 = new THREE.PointLight(0xff3c6d, 1.2, 50);
+        this.pointLight2 = new THREE.PointLight(0xa78bfa, 1.4, 55);
         this.pointLight2.position.set(-10, -10, 10);
         this.scene.add(this.pointLight2);
     }
@@ -182,8 +182,8 @@ class ChronoSwarmApp {
             this.particles.points.rotation.z = this.particles.points.rotation.z * 0.9 + handData.rotation * 0.1;
         }
 
-        // Auto shape morphing mapping based on gesture
-        if (this.settings.gestureMorphEnabled && handData.gesture !== 'None') {
+        // Auto shape morphing mapping based on gesture (skip while pinching to avoid accidental morphs)
+        if (this.settings.gestureMorphEnabled && !handData.isPinching && handData.gesture !== 'None') {
             let targetShape = null;
             
             switch (handData.gesture) {

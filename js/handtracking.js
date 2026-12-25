@@ -5,8 +5,13 @@ class HandTracker {
         this.canvasElement = document.getElementById('hand-canvas');
         this.canvasCtx = this.canvasElement.getContext('2d');
         this.isTracking = false;
-        this.frameSkip = 0;
+        this.isSending = false;
+        this.modelLoaded = false;
+        this.sessionId = 0;
         this.animFrameId = null;
+        this.lastErrorTime = 0;
+        this.gestureHistory = [];
+        this.stableGesture = 'None';
 
         this.handData = {
             active: false,
@@ -27,16 +32,20 @@ class HandTracker {
     init() {
         return new Promise((resolve, reject) => {
             try {
+                if (typeof Hands === 'undefined') {
+                    throw new Error('MediaPipe Hands library failed to load from CDN.');
+                }
                 this.hands = new Hands({
                     locateFile: (file) => {
-                        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+                        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`;
                     }
                 });
                 this.hands.setOptions({
                     maxNumHands: 1,
-                    modelComplexity: 0,
+                    modelComplexity: 1,
                     minDetectionConfidence: 0.5,
-                    minTrackingConfidence: 0.5
+                    minTrackingConfidence: 0.5,
+                    selfieMode: false
                 });
                 this.hands.onResults((results) => this.onResults(results));
                 console.log('[HandTracker] MediaPipe Hands initialized.');
@@ -48,13 +57,36 @@ class HandTracker {
         });
     }
 
+    _setOverlayMessage(el, iconClass, text) {
+        if (!el) return;
+        const icon = el.querySelector('i');
+        const label = el.querySelector('span');
+        if (icon) icon.className = iconClass;
+        if (label) label.textContent = text;
+    }
+
     startCamera() {
         if (this.isTracking) return Promise.resolve();
 
         const loadingEl = document.getElementById('cam-loading');
         const placeholderEl = document.getElementById('cam-placeholder');
+        const currentSession = ++this.sessionId;
 
-        // Show loading, hide placeholder using INLINE styles (cache-proof)
+        if (!this.hands) {
+            this._setOverlayMessage(placeholderEl, 'fa-solid fa-triangle-exclamation', 'Hand model unavailable');
+            placeholderEl.style.display = 'flex';
+            loadingEl.style.display = 'none';
+            return Promise.reject(new Error('HandTracker not initialized'));
+        }
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            this._setOverlayMessage(placeholderEl, 'fa-solid fa-triangle-exclamation', 'Camera API unavailable');
+            placeholderEl.style.display = 'flex';
+            loadingEl.style.display = 'none';
+            return Promise.reject(new Error('getUserMedia not supported in this browser/context'));
+        }
+
+        this._setOverlayMessage(loadingEl, 'fa-solid fa-spinner fa-spin-pulse', 'Starting camera…');
         loadingEl.style.display = 'flex';
         placeholderEl.style.display = 'none';
 
@@ -62,56 +94,114 @@ class HandTracker {
             video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
         })
         .then((stream) => {
+            if (currentSession !== this.sessionId) {
+                stream.getTracks().forEach(t => t.stop());
+                return Promise.reject(new Error('Camera start cancelled'));
+            }
             this.videoElement.srcObject = stream;
             return new Promise((resolve) => {
-                this.videoElement.onloadedmetadata = () => {
-                    this.videoElement.play();
+                const onReady = () => {
+                    this.videoElement.removeEventListener('loadedmetadata', onReady);
                     resolve();
                 };
+                if (this.videoElement.readyState >= 1) {
+                    resolve();
+                } else {
+                    this.videoElement.addEventListener('loadedmetadata', onReady);
+                }
             });
         })
+        .then(() => this.videoElement.play())
         .then(() => {
+            if (currentSession !== this.sessionId) {
+                return Promise.reject(new Error('Camera start cancelled'));
+            }
+            // Match overlay canvas resolution to the actual camera stream
+            if (this.videoElement.videoWidth > 0 && this.videoElement.videoHeight > 0) {
+                this.canvasElement.width = this.videoElement.videoWidth;
+                this.canvasElement.height = this.videoElement.videoHeight;
+            }
             this.isTracking = true;
-            // Hide loading overlay
-            loadingEl.style.display = 'none';
+            this.gestureHistory = [];
+            this.stableGesture = 'None';
+
+            // Keep loading overlay visible until the MediaPipe model finishes initializing
+            if (!this.modelLoaded) {
+                this._setOverlayMessage(loadingEl, 'fa-solid fa-spinner fa-spin-pulse', 'Loading hand model…');
+                loadingEl.style.display = 'flex';
+            } else {
+                loadingEl.style.display = 'none';
+            }
             placeholderEl.style.display = 'none';
 
             console.log('[HandTracker] Camera started, beginning frame loop.');
-            // Start sending frames to MediaPipe
-            this._sendFrame();
-            return Promise.resolve();
+            this._sendFrame(currentSession);
         })
         .catch((err) => {
+            if (currentSession !== this.sessionId) return Promise.reject(err);
             console.error('[HandTracker] Camera start failed:', err);
             loadingEl.style.display = 'none';
+            this._setOverlayMessage(placeholderEl, 'fa-solid fa-video-slash', 'Camera off');
             placeholderEl.style.display = 'flex';
             return Promise.reject(err);
         });
     }
 
-    _sendFrame() {
-        if (!this.isTracking) return;
-        // Only process every 3rd frame to reduce CPU load
-        this.frameSkip++;
-        if (this.frameSkip < 3) {
-            this.animFrameId = requestAnimationFrame(() => this._sendFrame());
+    _sendFrame(sessionId) {
+        if (!this.isTracking || sessionId !== this.sessionId) return;
+
+        const scheduleNext = () => {
+            if (this.isTracking && sessionId === this.sessionId) {
+                this.animFrameId = requestAnimationFrame(() => this._sendFrame(sessionId));
+            }
+        };
+
+        if (this.isSending) {
+            scheduleNext();
             return;
         }
-        this.frameSkip = 0;
 
-        if (this.videoElement.readyState >= 2 && this.hands) {
-            this.hands.send({ image: this.videoElement }).then(() => {
-                this.animFrameId = requestAnimationFrame(() => this._sendFrame());
-            }).catch(() => {
-                this.animFrameId = requestAnimationFrame(() => this._sendFrame());
-            });
+        const videoReady =
+            this.videoElement.readyState >= 2 &&
+            this.videoElement.videoWidth > 0 &&
+            this.videoElement.videoHeight > 0;
+
+        if (videoReady && this.hands) {
+            this.isSending = true;
+            this.hands.send({ image: this.videoElement })
+                .then(() => {
+                    this.isSending = false;
+                    if (!this.modelLoaded && sessionId === this.sessionId) {
+                        this.modelLoaded = true;
+                        const loadingEl = document.getElementById('cam-loading');
+                        if (loadingEl) loadingEl.style.display = 'none';
+                        console.log('[HandTracker] MediaPipe model ready.');
+                    }
+                    scheduleNext();
+                })
+                .catch((err) => {
+                    this.isSending = false;
+                    const now = Date.now();
+                    if (now - this.lastErrorTime > 3000) {
+                        this.lastErrorTime = now;
+                        console.error('[HandTracker] hands.send() failed:', err);
+                    }
+                    if (!this.modelLoaded && sessionId === this.sessionId) {
+                        const loadingEl = document.getElementById('cam-loading');
+                        this._setOverlayMessage(loadingEl, 'fa-solid fa-triangle-exclamation', 'Model error — check console');
+                        if (loadingEl) loadingEl.style.display = 'flex';
+                    }
+                    scheduleNext();
+                });
         } else {
-            this.animFrameId = requestAnimationFrame(() => this._sendFrame());
+            scheduleNext();
         }
     }
 
     stopCamera() {
+        this.sessionId++;
         this.isTracking = false;
+        this.isSending = false;
         if (this.animFrameId) {
             cancelAnimationFrame(this.animFrameId);
             this.animFrameId = null;
@@ -125,10 +215,16 @@ class HandTracker {
         this.handData.gesture = 'None';
         this.handData.fingerCount = -1;
         this.handData.isPinching = false;
+        this.handData.pinchStrength = 0;
+        this.gestureHistory = [];
+        this.stableGesture = 'None';
         this.canvasCtx.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height);
 
+        const loadingEl = document.getElementById('cam-loading');
+        if (loadingEl) loadingEl.style.display = 'none';
         const placeholderEl = document.getElementById('cam-placeholder');
-        placeholderEl.style.display = 'flex';
+        this._setOverlayMessage(placeholderEl, 'fa-solid fa-video-slash', 'Camera off');
+        if (placeholderEl) placeholderEl.style.display = 'flex';
     }
 
     setResultsCallback(cb) {
@@ -138,9 +234,16 @@ class HandTracker {
     onResults(results) {
         if (!this.isTracking) return;
 
+        if (!this.modelLoaded) {
+            this.modelLoaded = true;
+            const loadingEl = document.getElementById('cam-loading');
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
+
         this.canvasCtx.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height);
 
-        const drawOverlay = document.getElementById('check-draw-landmarks').checked;
+        const drawCheckbox = document.getElementById('check-draw-landmarks');
+        const drawOverlay = drawCheckbox ? drawCheckbox.checked : true;
         const handCount = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
         this.handData.handCount = handCount;
 
@@ -153,11 +256,12 @@ class HandTracker {
             }
 
             const indexKnuckle = landmarks[9];
-            const mappedX = (indexKnuckle.x - 0.5) * 30;
+            // Mirror X to match the mirrored webcam preview
+            const mappedX = (0.5 - indexKnuckle.x) * 30;
             const mappedY = -(indexKnuckle.y - 0.5) * 22;
 
             const wrist = landmarks[0];
-            const handSize = this.getDistance(wrist, indexKnuckle);
+            const handSize = this.getDistance2D(wrist, indexKnuckle);
             const sizePct = Math.max(0, Math.min(1, (handSize - 0.08) / (0.24 - 0.08)));
             const mappedZ = (sizePct - 0.5) * 30;
 
@@ -177,6 +281,9 @@ class HandTracker {
             this.handData.gesture = 'None';
             this.handData.fingerCount = -1;
             this.handData.isPinching = false;
+            this.handData.pinchStrength = 0;
+            this.gestureHistory = [];
+            this.stableGesture = 'None';
         }
 
         if (this.onResultsCallback) {
@@ -186,12 +293,27 @@ class HandTracker {
 
     processGesture(landmarks) {
         const wrist = landmarks[0];
+        const handScale = this.getDistance2D(wrist, landmarks[9]) || 0.001;
 
-        const isIndexExtended = this.getDistance(landmarks[8], wrist) > this.getDistance(landmarks[6], wrist) * 1.05;
-        const isMiddleExtended = this.getDistance(landmarks[12], wrist) > this.getDistance(landmarks[10], wrist) * 1.05;
-        const isRingExtended = this.getDistance(landmarks[16], wrist) > this.getDistance(landmarks[14], wrist) * 1.05;
-        const isPinkyExtended = this.getDistance(landmarks[20], wrist) > this.getDistance(landmarks[18], wrist) * 1.05;
-        const isThumbExtended = this.getDistance(landmarks[4], landmarks[5]) > 0.07 && this.getDistance(landmarks[4], wrist) > this.getDistance(landmarks[2], wrist);
+        const isFingerExtended = (tipIdx, pipIdx, mcpIdx) => {
+            const tipToWrist = this.getDistance2D(landmarks[tipIdx], wrist);
+            const pipToWrist = this.getDistance2D(landmarks[pipIdx], wrist);
+            const mcpToWrist = this.getDistance2D(landmarks[mcpIdx], wrist);
+            return tipToWrist > pipToWrist * 1.1 && tipToWrist > mcpToWrist * 1.15;
+        };
+
+        const isIndexExtended = isFingerExtended(8, 6, 5);
+        const isMiddleExtended = isFingerExtended(12, 10, 9);
+        const isRingExtended = isFingerExtended(16, 14, 13);
+        const isPinkyExtended = isFingerExtended(20, 18, 17);
+
+        // Scale-invariant 2D thumb extension check (independent of distance & hand side)
+        const thumbTipToPinkyMcp = this.getDistance2D(landmarks[4], landmarks[17]);
+        const thumbIpToPinkyMcp = this.getDistance2D(landmarks[3], landmarks[17]);
+        const thumbTipToIndexMcp = this.getDistance2D(landmarks[4], landmarks[5]);
+        const isThumbExtended =
+            thumbTipToPinkyMcp > thumbIpToPinkyMcp * 1.08 &&
+            thumbTipToIndexMcp > handScale * 0.42;
 
         let extendedCount = 0;
         if (isThumbExtended) extendedCount++;
@@ -202,10 +324,10 @@ class HandTracker {
 
         this.handData.fingerCount = extendedCount;
 
-        const handScale = this.getDistance(wrist, landmarks[9]);
-        const pinchDistance = this.getDistance(landmarks[4], landmarks[8]);
+        // 2D scale-invariant pinch detection
+        const pinchDistance = this.getDistance2D(landmarks[4], landmarks[8]);
         const pinchRatio = pinchDistance / handScale;
-        const pinchThreshold = 0.26;
+        const pinchThreshold = 0.30;
 
         if (pinchRatio < pinchThreshold) {
             this.handData.isPinching = true;
@@ -215,26 +337,38 @@ class HandTracker {
             this.handData.pinchStrength = 0;
         }
 
-        if (extendedCount === 0) {
-            this.handData.gesture = 'Fist';
-        } else if (extendedCount === 1 && isIndexExtended) {
-            this.handData.gesture = 'Index Point';
-        } else if (extendedCount === 2 && isIndexExtended && isMiddleExtended) {
-            this.handData.gesture = 'Peace Sign';
-        } else if (extendedCount === 3 && isIndexExtended && isMiddleExtended && isRingExtended) {
-            this.handData.gesture = 'Three Fingers';
-        } else if (extendedCount === 4 && !isThumbExtended) {
-            this.handData.gesture = 'Four Fingers';
-        } else if (extendedCount === 5) {
-            this.handData.gesture = 'Open Palm';
-        } else {
-            const gestureMap = ['Fist', 'Index Point', 'Peace Sign', 'Three Fingers', 'Four Fingers', 'Open Palm'];
-            this.handData.gesture = gestureMap[extendedCount] || 'Open Palm';
+        const gestureMap = ['Fist', 'Index Point', 'Peace Sign', 'Three Fingers', 'Four Fingers', 'Open Palm'];
+        const rawGesture = gestureMap[extendedCount] || 'Open Palm';
+
+        // Majority-vote smoothing over last 3 frames to prevent flicker
+        this.gestureHistory.push(rawGesture);
+        if (this.gestureHistory.length > 3) {
+            this.gestureHistory.shift();
         }
+        const counts = {};
+        for (const g of this.gestureHistory) {
+            counts[g] = (counts[g] || 0) + 1;
+        }
+        let bestGesture = this.stableGesture;
+        let bestCount = 0;
+        for (const [g, c] of Object.entries(counts)) {
+            if (c > bestCount) {
+                bestCount = c;
+                bestGesture = g;
+            }
+        }
+        if (bestCount >= 2 || this.gestureHistory.length === 1) {
+            this.stableGesture = bestGesture;
+        }
+        this.handData.gesture = this.stableGesture;
 
         const dxr = landmarks[9].x - landmarks[0].x;
         const dyr = landmarks[9].y - landmarks[0].y;
         this.handData.rotation = Math.atan2(dyr, dxr) + Math.PI / 2;
+    }
+
+    getDistance2D(p1, p2) {
+        return Math.hypot(p1.x - p2.x, p1.y - p2.y);
     }
 
     getDistance(p1, p2) {

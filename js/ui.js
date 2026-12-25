@@ -48,12 +48,126 @@ class DashboardUI {
         this.drawerRight = document.getElementById('drawer-right');
         this.toggleLeft = document.getElementById('toggle-left');
         this.toggleRight = document.getElementById('toggle-right');
+
+        // System clock (5% Dark Futurism)
+        this.sysClock = document.getElementById('sys-clock');
+
+        // Star field canvas (40% Space)
+        this.starCanvas = document.getElementById('star-field');
+        this.starCtx = null;
+        this.stars = [];
     }
 
     init(appInstance) {
         this.app = appInstance;
         this.bindEvents();
         this.cameraPrompt.style.display = 'flex';
+        this.initStarField();
+        this.initSystemClock();
+        this.animateStars();
+    }
+
+    /* ═══════ STAR FIELD (40% Space — core atmospheric element) ═══════ */
+    initStarField() {
+        if (!this.starCanvas) return;
+        this.starCtx = this.starCanvas.getContext('2d');
+        this.resizeStarCanvas();
+        window.addEventListener('resize', () => this.resizeStarCanvas());
+
+        // Generate stars
+        const count = 200;
+        this.stars = [];
+        for (let i = 0; i < count; i++) {
+            this.stars.push({
+                x: Math.random() * this.starCanvas.width,
+                y: Math.random() * this.starCanvas.height,
+                radius: Math.random() * 1.5 + 0.3,
+                alpha: Math.random() * 0.8 + 0.2,
+                speed: Math.random() * 0.3 + 0.05,
+                twinkleSpeed: Math.random() * 0.02 + 0.005,
+                twinklePhase: Math.random() * Math.PI * 2,
+                hue: Math.random() > 0.85 ? (Math.random() * 60 + 180) : 0, // Some stars have color
+                drift: (Math.random() - 0.5) * 0.1
+            });
+        }
+    }
+
+    resizeStarCanvas() {
+        if (!this.starCanvas) return;
+        this.starCanvas.width = window.innerWidth;
+        this.starCanvas.height = window.innerHeight;
+    }
+
+    animateStars() {
+        if (!this.starCtx) return;
+        const ctx = this.starCtx;
+        const w = this.starCanvas.width;
+        const h = this.starCanvas.height;
+        const time = performance.now() * 0.001;
+
+        ctx.clearRect(0, 0, w, h);
+
+        for (const star of this.stars) {
+            // Twinkle
+            const twinkle = Math.sin(time * star.twinkleSpeed * 60 + star.twinklePhase);
+            const alpha = star.alpha * (0.5 + twinkle * 0.5);
+
+            // Slow drift
+            star.y -= star.speed * 0.15;
+            star.x += star.drift * 0.1;
+
+            // Wrap around
+            if (star.y < -2) {
+                star.y = h + 2;
+                star.x = Math.random() * w;
+            }
+            if (star.x < -2) star.x = w + 2;
+            if (star.x > w + 2) star.x = -2;
+
+            // Draw
+            ctx.beginPath();
+            ctx.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+
+            if (star.hue > 0) {
+                ctx.fillStyle = `hsla(${star.hue}, 70%, 75%, ${alpha})`;
+            } else {
+                ctx.fillStyle = `rgba(200, 210, 255, ${alpha})`;
+            }
+            ctx.fill();
+
+            // Glow for brighter stars
+            if (star.radius > 1 && alpha > 0.5) {
+                ctx.beginPath();
+                ctx.arc(star.x, star.y, star.radius * 3, 0, Math.PI * 2);
+                const gradient = ctx.createRadialGradient(
+                    star.x, star.y, 0, star.x, star.y, star.radius * 3
+                );
+                if (star.hue > 0) {
+                    gradient.addColorStop(0, `hsla(${star.hue}, 80%, 80%, ${alpha * 0.3})`);
+                } else {
+                    gradient.addColorStop(0, `rgba(180, 200, 255, ${alpha * 0.3})`);
+                }
+                gradient.addColorStop(1, 'transparent');
+                ctx.fillStyle = gradient;
+                ctx.fill();
+            }
+        }
+
+        requestAnimationFrame(() => this.animateStars());
+    }
+
+    /* ═══════ SYSTEM CLOCK (5% Dark Futurism HUD) ═══════ */
+    initSystemClock() {
+        if (!this.sysClock) return;
+        const updateClock = () => {
+            const now = new Date();
+            const h = String(now.getHours()).padStart(2, '0');
+            const m = String(now.getMinutes()).padStart(2, '0');
+            const s = String(now.getSeconds()).padStart(2, '0');
+            this.sysClock.textContent = `${h}:${m}:${s}`;
+        };
+        updateClock();
+        setInterval(updateClock, 1000);
     }
 
     bindEvents() {
@@ -101,12 +215,20 @@ class DashboardUI {
             this.toggleCam.checked = false;
         });
 
-        // ─ Shape Dock ─
+        // ─ Shape Dock with ripple effect ─
         this.dockItems.forEach((item) => {
             item.addEventListener('click', () => {
                 const shape = item.getAttribute('data-shape');
                 this.app.particles.morphTo(shape);
                 this.setActiveShapeButton(shape);
+
+                // Trigger dock pulse animation
+                const pulse = item.querySelector('.dock-pulse');
+                if (pulse) {
+                    pulse.style.animation = 'none';
+                    pulse.offsetHeight; // Force reflow
+                    pulse.style.animation = 'dockRipple 0.6s ease-out forwards';
+                }
             });
         });
 
@@ -196,6 +318,14 @@ class DashboardUI {
         this.metricGesture.textContent = gesture;
         this.metricHands.textContent = handCount;
         this.metricPinch.textContent = isPinching ? 'Yes' : 'No';
+
+        // Update FPS bar width
+        const fpsBar = document.querySelector('.fps-bar');
+        if (fpsBar) {
+            const pct = Math.min(100, (fps / 60) * 100);
+            fpsBar.style.width = pct + '%';
+        }
+
         if (handCount > 0) {
             this.highlightGestureGuide(gesture);
         } else {
